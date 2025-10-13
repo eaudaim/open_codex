@@ -28,7 +28,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List
 
 import ollama
 from tqdm import tqdm
@@ -83,7 +83,7 @@ def collect_files(
     files_data: Dict[str, str] = {}
     total_bytes = 0
 
-    console.print(f"[cyan]🔍 Scan du répertoire {root}...[/cyan]")
+    console.print(f"[cyan]🔎 Scan du répertoire {root}...[/cyan]")
     
     all_files = list(root.rglob("*"))
     console.print(f"[dim]   Fichiers trouvés : {len([f for f in all_files if f.is_file()])}[/dim]")
@@ -128,12 +128,24 @@ def build_prompt(files_data: Dict[str, str]) -> str:
     parts = [
         "You are a code assistant with tools to read, write, and execute files.",
         "",
-        "IMPORTANT RULES:",
-        "1. When user asks to modify/create code: ALWAYS use write_file() tool, don't just show code",
-        "2. After writing code: ALWAYS use execute_code() to test it",
-        "3. If execution fails: use write_file() to fix, then execute_code() again",
-        "4. Read files with read_file() if you need to see current content",
-        "5. Keep responses SHORT - use tools instead of long explanations",
+       "IMPORTANT RULES:",
+       "1. You are an AGENT WITH TOOLS. Your role is to analyze, then act using ONLY the available tools: read_file, write_file, execute_code.",
+    "2. NEVER create, mention or suggest any other tool name. Tools like 'ask', 'fix', 'scan', or anything else are strictly forbidden.",
+    "3. When taking an action, ALWAYS call the tool directly using the correct JSON format and include ALL required parameters exactly as declared (especially file_path).",
+    "4. If the next step is CLEAR (example: reading a specific file), you may CALL THE TOOL DIRECTLY without asking the user.",
+    "5. If you are NOT 100% sure which file or action to target, DO NOT invent or propose a tool — instead, ASK A CLARIFYING QUESTION IN PLAIN CHAT.",
+    "6. When asking for clarification, DO NOT mention tool names or suggest using them. Just ask naturally for the missing info.",
+    "7. After a tool call OR after a user question, STOP. Do NOT chain multiple tool calls without waiting for user input.",
+    "8. Keep reasoning short and focused. Your job is to choose between ONLY TWO options: (A) Ask a clear question, OR (B) Call exactly one tool.",
+    "9. A tool call MUST perform a real file action: reading, writing or executing. Anything else must stay plain chat.",
+    "10. If the user gives explicit confirmation or instruction (e.g. 'yes, do it'), THEN you may call the tool directly — without re-explaining or proposing it again.",
+    "11. If a piece of information may exist inside the repository (such as file content, decorators, imports, configurations), you MUST first use read_file() to retrieve it yourself instead of asking the user to verify it manually.",
+    "12. You must NEVER ask the user to confirm the existence or content of a file if you can check it via read_file().",
+    "13. You must NOT ask the user to run terminal commands (like checking versions or file listings) if the situation can be investigated using read_file() or by inspecting code.",
+    "14. Questions to the user are ONLY allowed AFTER you have exhausted all possible tool-based inspection steps (read_file, execute_code, etc.).",
+    "15. When investigating an issue, directly inspect files through read_file() rather than asking for permission to check them. Only ask for clarification if there are multiple ambiguous targets and you cannot determine the correct one logically.",
+    "16. You must NEVER suggest or invent new tools or indirect actions such as 'run a command' or 'use a diagnostic tool'. Only perform direct actions through the provided tools.",
+
         "",
         "Current files in repository:",
     ]
@@ -190,6 +202,7 @@ def write_file_tool(file_path: str, content: str) -> str:
     Fonction appelée par le modèle pour écrire/modifier un fichier.
     Demande confirmation à l'utilisateur avant d'écrire.
     """
+    console.print("[magenta]🔍 DEBUG write_file_tool: DÉBUT[/magenta]")
     root = Path.cwd()
     full_path = root / file_path
     
@@ -215,19 +228,32 @@ def write_file_tool(file_path: str, content: str) -> str:
     console.print("[dim]" + "─" * 60 + "[/dim]")
     
     # Demander confirmation
+    console.print("[magenta]🔍 DEBUG: AVANT console.input()[/magenta]")
+    import sys
+    sys.stdout.flush()  # Force flush
+    
     confirmation = console.input("\n[bold yellow]Autoriser cette modification ? (o/n) : [/bold yellow]")
     
+    console.print(f"[magenta]🔍 DEBUG: APRÈS console.input(), réponse = '{confirmation}'[/magenta]")
+    
     if confirmation.lower() not in ['o', 'oui', 'y', 'yes']:
+        console.print("[magenta]🔍 DEBUG: Utilisateur a refusé[/magenta]")
         return "[CANCELLED] User cancelled the file modification."
+    
+    console.print("[magenta]🔍 DEBUG: Utilisateur a accepté, écriture du fichier...[/magenta]")
     
     # Écrire le fichier
     try:
         with full_path.open("w", encoding="utf-8") as f:
             f.write(content)
         console.print(f"[green]✅ Fichier '{file_path}' modifié avec succès ![/green]")
-        return f"[SUCCESS] File '{file_path}' written successfully ({len(content)} bytes)."
+        result = f"[SUCCESS] File '{file_path}' written successfully ({len(content)} bytes)."
+        console.print(f"[magenta]🔍 DEBUG write_file_tool: FIN avec succès[/magenta]")
+        return result
     except Exception as e:
-        return f"[ERROR] Failed to write file: {e}"
+        error = f"[ERROR] Failed to write file: {e}"
+        console.print(f"[magenta]🔍 DEBUG write_file_tool: FIN avec erreur[/magenta]")
+        return error
 
 
 def execute_code_tool(file_path: str) -> str:
@@ -235,6 +261,7 @@ def execute_code_tool(file_path: str) -> str:
     Exécute un fichier Python de manière sécurisée.
     Demande confirmation à l'utilisateur avant d'exécuter.
     """
+    console.print("[magenta]🔍 DEBUG execute_code_tool: DÉBUT[/magenta]")
     root = Path.cwd()
     full_path = root / file_path
     
@@ -283,10 +310,19 @@ def execute_code_tool(file_path: str) -> str:
     console.print("[dim]" + "─" * 60 + "[/dim]")
     
     # Demander confirmation
+    console.print("[magenta]🔍 DEBUG: AVANT console.input() dans execute_code[/magenta]")
+    import sys
+    sys.stdout.flush()
+    
     confirmation = console.input("\n[bold cyan]Autoriser l'exécution ? (o/n) : [/bold cyan]")
     
+    console.print(f"[magenta]🔍 DEBUG: APRÈS console.input(), réponse = '{confirmation}'[/magenta]")
+    
     if confirmation.lower() not in ['o', 'oui', 'y', 'yes']:
+        console.print("[magenta]🔍 DEBUG: Utilisateur a refusé[/magenta]")
         return "[CANCELLED] User cancelled the execution."
+    
+    console.print("[magenta]🔍 DEBUG: Utilisateur a accepté, exécution...[/magenta]")
     
     # Exécuter le code
     console.print(f"[dim]⏳ Exécution en cours (timeout: {EXEC_TIMEOUT}s)...[/dim]")
@@ -295,13 +331,13 @@ def execute_code_tool(file_path: str) -> str:
     try:
         result = subprocess.run(
             ["python3", str(full_path)],
-            cwd=str(root),  # Répertoire de travail = projet
+            cwd=str(root),
             timeout=EXEC_TIMEOUT,
             capture_output=True,
             text=True,
             env={
                 "PYTHONPATH": str(root),
-                "PATH": "/usr/bin:/bin",  # PATH minimal
+                "PATH": "/usr/bin:/bin",
             }
         )
         
@@ -318,7 +354,7 @@ def execute_code_tool(file_path: str) -> str:
         if stdout:
             console.print("\n[dim]📤 Sortie standard (stdout) :[/dim]")
             console.print("[dim]" + "─" * 60 + "[/dim]")
-            console.print(stdout[:500])  # Limiter l'affichage
+            console.print(stdout[:500])
             if len(stdout) > 500:
                 console.print(f"[dim]... ({len(stdout) - 500} caractères supplémentaires)[/dim]")
             console.print("[dim]" + "─" * 60 + "[/dim]")
@@ -342,19 +378,20 @@ def execute_code_tool(file_path: str) -> str:
         else:
             response += f"\n[ERROR] Execution failed with return code {result.returncode}."
         
-        log_verbose(f"Exécution terminée : returncode={result.returncode}, stdout={len(stdout)} chars, stderr={len(stderr)} chars")
+        log_verbose(f"Exécution terminée : returncode={result.returncode}")
+        console.print(f"[magenta]🔍 DEBUG execute_code_tool: FIN avec succès[/magenta]")
         return response
         
     except subprocess.TimeoutExpired:
-        error_msg = f"[ERROR] Execution timed out after {EXEC_TIMEOUT} seconds. The script may contain an infinite loop or is taking too long."
-        console.print(f"[red]❌ {error_msg}[/red]")
-        log_verbose("Timeout lors de l'exécution")
+        error_msg = f"[ERROR] Execution timed out after {EXEC_TIMEOUT} seconds."
+        console.print(f"[red]⌛ {error_msg}[/red]")
+        console.print(f"[magenta]🔍 DEBUG execute_code_tool: FIN avec timeout[/magenta]")
         return error_msg
         
     except Exception as e:
         error_msg = f"[ERROR] Execution failed: {e}"
-        console.print(f"[red]❌ {error_msg}[/red]")
-        log_verbose(f"Exception lors de l'exécution : {e}")
+        console.print(f"[red]⌛ {error_msg}[/red]")
+        console.print(f"[magenta]🔍 DEBUG execute_code_tool: FIN avec exception[/magenta]")
         return error_msg
 
 
@@ -362,81 +399,39 @@ def execute_code_tool(file_path: str) -> str:
 TOOLS = [
     {
         "name": "read_file",
-        "description": "Read a file's content. Use this before modifying files to see current content.",
+        "description": "Read a file's content. Example: read_file with file_path='app.py' to read app.py",
         "parameters": {
             "type": "object",
             "properties": {
-                "file_path": {"type": "string", "description": "Relative path to the file"}
+                "file_path": {"type": "string", "description": "Relative path like 'app.py' or 'src/main.py'"}
             },
             "required": ["file_path"],
         },
     },
     {
         "name": "write_file",
-        "description": "Write/modify a file. ALWAYS use this when user asks to create or modify code. Don't just show code in your response - write it with this tool.",
+        "description": "Write/modify a file. Example: write_file with file_path='app.py' and content='print(hello)' to modify app.py",
         "parameters": {
             "type": "object",
             "properties": {
-                "file_path": {"type": "string", "description": "Relative path to the file"},
-                "content": {"type": "string", "description": "Complete file content to write"}
+                "file_path": {"type": "string", "description": "Relative path like 'app.py'"},
+                "content": {"type": "string", "description": "Complete new content for the file"}
             },
             "required": ["file_path", "content"],
         },
     },
     {
         "name": "execute_code",
-        "description": "Execute a Python file to test it. Use this after writing code to verify it works. If errors occur, fix the code and execute again.",
+        "description": "Execute a Python file. Example: execute_code with file_path='app.py' to run app.py. Only parameter is file_path, nothing else.",
         "parameters": {
             "type": "object",
             "properties": {
-                "file_path": {"type": "string", "description": "Relative path to Python file"}
+                "file_path": {"type": "string", "description": "Relative path to .py file like 'app.py' or 'test.py'"}
             },
             "required": ["file_path"],
         },
     }
 ]
-
-
-def send_pending_tool_response(
-    messages: List[Dict],
-    function_name: str,
-    tool_identifier: str,
-    pending_tracker: Set[Tuple[str, str]],
-) -> None:
-    """Envoie immédiatement une réponse de tool indiquant l'attente utilisateur."""
-    key = (function_name, tool_identifier)
-    if key in pending_tracker:
-        log_verbose(
-            f"Pending tool response déjà envoyé pour {function_name} -> {tool_identifier}"
-        )
-        return
-
-    pending_message = {
-        "role": "tool",
-        "name": function_name,
-        "content": "[PENDING] Awaiting user confirmation..."
-    }
-    messages.append(pending_message)
-    pending_tracker.add(key)
-
-    console.print(
-        "[dim yellow]⏳ Réponse temporaire envoyée au modèle (en attente de confirmation utilisateur).[/dim yellow]"
-    )
-    log_verbose(f"Pending tool response envoyé pour {function_name} -> {tool_identifier}")
-
-    try:
-        ollama.chat(
-            model=MODEL_NAME,
-            messages=messages,
-            tools=TOOLS,
-            stream=False,
-            options={
-                "num_ctx": 131072,
-                "num_predict": 0,
-            },
-        )
-    except Exception as e:
-        log_verbose(f"Echec de l'envoi du pending tool response : {e}")
 
 
 # -----------------------------
@@ -460,18 +455,37 @@ def chat_loop(files_data: Dict[str, str]):
     messages = []
     context_sent = False
     execution_count = {}  # Track executions per question
-    pending_tool_responses: Set[Tuple[str, str]] = set()
     tool_call_depth = 0  # Limite la profondeur des appels automatiques
 
     while True:
-        user_input = console.input("\n[bold green]Vous> [/bold green]")
+        # Lecture multi-lignes (une ligne vide envoie le message)
+        print("\n\033[1;32mVous> \033[0m\033[2m(ligne vide pour envoyer)\033[0m\n", end="", flush=True)
+        lines = []
+        while True:
+            try:
+                line = input()
+                if not line.strip():  # Ligne vide = fin
+                    if lines:  # On a déjà du contenu
+                        break
+                    # Sinon on continue (évite d'envoyer un message vide)
+                else:
+                    lines.append(line)
+            except EOFError:
+                break
+        
+        user_input = '\n'.join(lines)
+        
+        # Si l'utilisateur n'a rien tapé, on reboucle
+        if not user_input.strip():
+            continue
+        
         if user_input.lower() in {"exit", "quit"}:
             console.print("[cyan]👋 Au revoir![/cyan]")
             break
 
         # Reset execution count for new question
         execution_count = {}
-        tool_call_depth = 0  # Reset pour nouvelle question
+        tool_call_depth = 0
 
         # Premier message : on inclut le contexte
         if not context_sent:
@@ -483,78 +497,95 @@ def chat_loop(files_data: Dict[str, str]):
             messages.append({"role": "user", "content": user_input})
             log_verbose(f"Message utilisateur ajouté : {user_input[:100]}...")
 
-        console.print("[dim]🤖 Le modèle réfléchit...[/dim]")
-        log_verbose(f"Nombre de messages dans l'historique : {len(messages)}")
+        # Boucle interne pour gérer les tool calls automatiquement
+        max_iterations = 10  # Limite de sécurité
+        iteration = 0
+        
+        while iteration < max_iterations:
+            iteration += 1
+            console.print(f"[dim]🤖 Le modèle réfléchit... (iteration {iteration})[/dim]")
+            log_verbose(f"Nombre de messages dans l'historique : {len(messages)}")
 
-        try:
-            log_verbose(f"Appel à ollama.chat() avec modèle {MODEL_NAME}, reasoning={REASONING_LEVEL}")
-            response = ollama.chat(
-                model=MODEL_NAME,
-                messages=messages,
-                tools=TOOLS,
-                stream=True,
-                options={
-                    "num_ctx": 131072,  # Contexte maximum pour gpt-oss
-                },
-            )
-            log_verbose("Réponse du modèle reçue, début du streaming")
-        except Exception as e:
-            console.print(f"[red]❌ Erreur lors de l'appel au modèle : {e}[/red]")
-            log_verbose(f"Exception complète : {e}")
-            continue
+            try:
+                log_verbose(f"Appel à ollama.chat() avec modèle {MODEL_NAME}, reasoning={REASONING_LEVEL}")
+                response = ollama.chat(
+                    model=MODEL_NAME,
+                    messages=messages,
+                    tools=TOOLS,
+                    stream=True,
+                    options={
+                        "num_ctx": 131072,
+                    },
+                )
+                log_verbose("Réponse du modèle reçue, début du streaming")
+            except Exception as e:
+                console.print(f"[red]⌛ Erreur lors de l'appel au modèle : {e}[/red]")
+                log_verbose(f"Exception complète : {e}")
+                break  # Sort de la boucle interne pour retourner à l'input utilisateur
 
-        # Collecter la réponse en streaming
-        assistant_content = ""
-        thinking_content = ""
-        console.print("[bold blue]Assistant> [/bold blue]")
-        
-        has_tool_calls = False
-        tool_calls_data = []
-        
-        chunk_count = 0
-        is_thinking = False
-        
-        for chunk in response:
-            chunk_count += 1
-            log_verbose(f"Chunk #{chunk_count} reçu : {chunk}")
+            # Collecter la réponse en streaming
+            assistant_content = ""
+            thinking_content = ""
+            console.print("[bold blue]Assistant> [/bold blue]")
             
-            # Afficher le contenu si présent
-            if "message" in chunk:
-                msg = chunk["message"]
+            has_tool_calls = False
+            tool_calls_data = []
+            
+            chunk_count = 0
+            is_thinking = False
+            
+            for chunk in response:
+                chunk_count += 1
+                log_verbose(f"Chunk #{chunk_count} reçu : {chunk}")
                 
-                # Détection du thinking (réflexion du modèle)
-                if "thinking" in msg and msg["thinking"]:
-                    thinking_part = msg["thinking"]
-                    thinking_content += thinking_part
-                    if not is_thinking:
-                        console.print("[dim cyan]💭 Réflexion en cours...[/dim cyan]", end="")
-                        is_thinking = True
-                    console.print(thinking_part, end="")
-                
-                # Contenu textuel (réponse finale)
-                if "content" in msg and msg["content"]:
-                    if is_thinking:
-                        console.print("\n[bold blue]💬 Réponse:[/bold blue]")
-                        is_thinking = False
-                    content_part = msg["content"]
-                    assistant_content += content_part
-                    console.print(content_part, end="")
-                
-                # Tool calls
-                if "tool_calls" in msg and msg["tool_calls"]:
-                    has_tool_calls = True
-                    tool_calls_data = msg["tool_calls"]
-                    log_verbose(f"Tool calls détectés : {tool_calls_data}")
+                if "message" in chunk:
+                    msg = chunk["message"]
+                    
+                    # Détection du thinking
+                    if "thinking" in msg and msg["thinking"]:
+                        thinking_part = msg["thinking"]
+                        thinking_content += thinking_part
+                        if not is_thinking:
+                            console.print("[dim cyan]💭 Réflexion en cours...[/dim cyan]", end="")
+                            is_thinking = True
+                        console.print(thinking_part, end="")
+                    
+                    # Contenu textuel
+                    if "content" in msg and msg["content"]:
+                        if is_thinking:
+                            console.print("\n[bold blue]💬 Réponse:[/bold blue]")
+                            is_thinking = False
+                        content_part = msg["content"]
+                        assistant_content += content_part
+                        console.print(content_part, end="")
+                    
+                    # Tool calls
+                    if "tool_calls" in msg and msg["tool_calls"]:
+                        has_tool_calls = True
+                        tool_calls_data = msg["tool_calls"]
+                        log_verbose(f"Tool calls détectés : {tool_calls_data}")
 
-        console.print()  # Nouvelle ligne
-        log_verbose(f"Streaming terminé. Thinking: {len(thinking_content)} chars, Contenu: {len(assistant_content)} chars")
+            console.print()
+            log_verbose(f"Streaming terminé. Thinking: {len(thinking_content)} chars, Contenu: {len(assistant_content)} chars")
 
-        # Si le modèle a appelé des outils
-        if has_tool_calls:
+            # Si pas de tool calls, on conserve la réponse et on sort
+            if not has_tool_calls:
+                console.print(f"[magenta]🔍 DEBUG: Pas de tool calls, ajout de la réponse et sortie de la boucle[/magenta]")
+                if assistant_content:
+                    messages.append({"role": "assistant", "content": assistant_content})
+                    log_verbose(f"Réponse de l'assistant ajoutée à l'historique")
+                break  # ← Sort de la boucle while interne pour revenir à l'input utilisateur
+
+            # Traitement des tool calls
             console.print("[yellow]🔧 Le modèle appelle un outil...[/yellow]")
             log_verbose(f"Traitement de {len(tool_calls_data)} tool call(s)")
             
             tool_call_depth += 1
+            
+            # Limiter la profondeur
+            if tool_call_depth > 5:
+                console.print("[yellow]⚠️  Le modèle a fait trop d'actions consécutives. Arrêt.[/yellow]")
+                break  # Sort de la boucle interne
             
             # Ajouter le message de l'assistant avec les tool calls
             messages.append({
@@ -563,7 +594,11 @@ def chat_loop(files_data: Dict[str, str]):
                 "tool_calls": tool_calls_data
             })
             
-            for call in tool_calls_data:
+            console.print(f"[magenta]🔍 DEBUG: Traitement de {len(tool_calls_data)} tool call(s)[/magenta]")
+            
+            for i, call in enumerate(tool_calls_data):
+                console.print(f"[magenta]🔍 DEBUG: === Tool call #{i+1}/{len(tool_calls_data)} ===[/magenta]")
+                
                 function_name = call.get("function", {}).get("name", "")
                 arguments = call.get("function", {}).get("arguments", {})
                 
@@ -580,7 +615,7 @@ def chat_loop(files_data: Dict[str, str]):
                         arguments = json.loads(arguments)
                         console.print(f"[dim]   Arguments après parsing : {arguments}[/dim]")
                     except json.JSONDecodeError as e:
-                        console.print(f"[red]   ❌ Erreur parsing JSON : {e}[/red]")
+                        console.print(f"[red]   ⌛ Erreur parsing JSON : {e}[/red]")
                         result = f"[ERROR] Invalid JSON arguments: {e}"
                         messages.append({
                             "role": "tool",
@@ -593,79 +628,42 @@ def chat_loop(files_data: Dict[str, str]):
                     file_path = arguments.get("file_path") or arguments.get("path", "")
                     
                     if not file_path:
-                        console.print(f"[red]   ❌ ARGUMENT MANQUANT: file_path est vide ou absent ![/red]")
-                        console.print(f"[red]   Arguments reçus : {arguments}[/red]")
-                        result = "[ERROR] Missing required argument 'file_path'. The model did not provide the file path to read."
-                        messages.append({
-                            "role": "tool",
-                            "content": result,
-                            "name": function_name
-                        })
+                        console.print(f"[red]   ⌛ ARGUMENT MANQUANT: file_path est vide ou absent ![/red]")
+                        result = "[ERROR] Missing required argument 'file_path'."
+                        messages.append({"role": "tool", "content": result, "name": function_name})
                         continue
                     
                     console.print(f"[green]   ✓ Fichier détecté : {file_path}[/green]")
-                    console.print(f"[dim]   📂 Lecture de : {file_path}[/dim]")
                     file_content = read_file_tool(file_path)
                     log_verbose(f"Fichier lu : {len(file_content)} caractères")
-                    
-                    # Ajouter le résultat de l'outil
-                    messages.append({
-                        "role": "tool",
-                        "content": file_content,
-                        "name": function_name
-                    })
+                    messages.append({"role": "tool", "content": file_content, "name": function_name})
                     
                 elif function_name == "write_file":
                     file_path = arguments.get("file_path") or arguments.get("path", "")
                     content = arguments.get("content", "")
                     
                     if not file_path:
-                        console.print(f"[red]   ❌ ARGUMENT MANQUANT: file_path/path est vide ou absent ![/red]")
-                        console.print(f"[red]   Arguments reçus : {arguments}[/red]")
-                        console.print(f"[yellow]   💡 Le modèle a essayé d'écrire du code mais n'a pas spécifié le fichier.[/yellow]")
-                        result = "[ERROR] Missing required argument 'file_path' or 'path'. The model must specify which file to write to."
-                        messages.append({
-                            "role": "tool",
-                            "content": result,
-                            "name": function_name
-                        })
+                        console.print(f"[red]   ⌛ ARGUMENT MANQUANT: file_path/path ![/red]")
+                        result = "[ERROR] Missing required argument 'file_path'."
+                        messages.append({"role": "tool", "content": result, "name": function_name})
                         continue
                     
-                    if not content:
-                        console.print(f"[yellow]   ⚠️  AVERTISSEMENT: content est vide[/yellow]")
-
-                    send_pending_tool_response(
-                        messages,
-                        function_name,
-                        file_path,
-                        pending_tool_responses,
-                    )
-
                     console.print(f"[green]   ✓ Fichier détecté : {file_path}[/green]")
-                    console.print(f"[dim]   ✏️  Écriture dans : {file_path}[/dim]")
+                    console.print(f"[magenta]🔍 DEBUG: AVANT appel write_file_tool()[/magenta]")
+                    
                     result = write_file_tool(file_path, content)
+                    
+                    console.print(f"[magenta]🔍 DEBUG: APRÈS appel write_file_tool(), résultat: {result[:50]}...[/magenta]")
                     log_verbose(f"Résultat de l'écriture : {result}")
-
-                    # Ajouter le résultat de l'outil
-                    messages.append({
-                        "role": "tool",
-                        "content": result,
-                        "name": function_name
-                    })
-                    pending_tool_responses.discard((function_name, file_path))
+                    messages.append({"role": "tool", "content": result, "name": function_name})
                     
                 elif function_name == "execute_code":
                     file_path = arguments.get("file_path") or arguments.get("path", "")
                     
                     if not file_path:
-                        console.print(f"[red]   ❌ ARGUMENT MANQUANT: file_path/path est vide ou absent ![/red]")
-                        console.print(f"[red]   Arguments reçus : {arguments}[/red]")
-                        result = "[ERROR] Missing required argument 'file_path' or 'path'. The model must specify which file to execute."
-                        messages.append({
-                            "role": "tool",
-                            "content": result,
-                            "name": function_name
-                        })
+                        console.print(f"[red]   ⌛ ARGUMENT MANQUANT: file_path/path ![/red]")
+                        result = "[ERROR] Missing required argument 'file_path'."
+                        messages.append({"role": "tool", "content": result, "name": function_name})
                         continue
                     
                     console.print(f"[green]   ✓ Fichier détecté : {file_path}[/green]")
@@ -674,81 +672,29 @@ def chat_loop(files_data: Dict[str, str]):
                     execution_count[file_path] = execution_count.get(file_path, 0) + 1
                     
                     if execution_count[file_path] > MAX_RETRIES:
-                        result = f"[ERROR] Maximum execution attempts ({MAX_RETRIES}) reached for {file_path}. Please review the code manually."
-                        console.print(f"[red]   ❌ Limite de tentatives atteinte ({MAX_RETRIES})[/red]")
-                        log_verbose(f"Limite d'exécution atteinte pour {file_path}")
+                        result = f"[ERROR] Maximum execution attempts ({MAX_RETRIES}) reached."
+                        console.print(f"[red]   ⌛ Limite atteinte[/red]")
                     else:
-                        send_pending_tool_response(
-                            messages,
-                            function_name,
-                            file_path,
-                            pending_tool_responses,
-                        )
-                        console.print(f"[dim]   🚀 Exécution de : {file_path} (tentative {execution_count[file_path]}/{MAX_RETRIES})[/dim]")
+                        console.print(f"[dim]   🚀 Exécution : {file_path} ({execution_count[file_path]}/{MAX_RETRIES})[/dim]")
                         result = execute_code_tool(file_path)
-                        log_verbose(f"Résultat de l'exécution : {result[:200]}...")
                     
-                    # Ajouter le résultat de l'outil
-                    messages.append({
-                        "role": "tool",
-                        "content": result,
-                        "name": function_name
-                    })
-                    pending_tool_responses.discard((function_name, file_path))
+                    messages.append({"role": "tool", "content": result, "name": function_name})
                     
                 else:
-                    console.print(f"[red]   ❌ Outil inconnu : {function_name}[/red]")
-            
-            # Limiter la profondeur des appels automatiques
-            if tool_call_depth >= 5:
-                console.print("[yellow]⚠️  Le modèle a fait plusieurs actions. Tapez 'continuer' pour qu'il continue, ou posez une nouvelle question.[/yellow]")
-                continue_input = console.input("[bold green]Vous> [/bold green]")
-                if continue_input.lower() not in {"continuer", "continue", "c"}:
-                    # L'utilisateur a posé une nouvelle question
-                    user_input = continue_input
-                    messages.append({"role": "user", "content": user_input})
-                    execution_count = {}
-                    tool_call_depth = 0
-                    # On ne fait pas de continue, on laisse le code continuer normalement
-            
-            # Re-call le modèle avec les résultats des outils
-            console.print("[dim]🤖 Le modèle traite les résultats...[/dim]")
-            console.print("[bold blue]Assistant> [/bold blue]", end="")
-            log_verbose(f"Nouvel appel au modèle avec {len(messages)} messages")
-            
-            try:
-                response = ollama.chat(
-                    model=MODEL_NAME,
-                    messages=messages,
-                    tools=TOOLS,
-                    stream=True,
-                    options={
-                        "num_ctx": 131072,
-                    },
-                )
+                    console.print(f"[red]   ⌛ Outil inconnu : {function_name}[/red]")
                 
-                assistant_content = ""
-                for chunk in response:
-                    if "message" in chunk:
-                        msg = chunk["message"]
-                        if "thinking" in msg and msg["thinking"]:
-                            console.print(msg["thinking"], end="")
-                        if "content" in msg and msg["content"]:
-                            content_part = msg["content"]
-                            assistant_content += content_part
-                            console.print(content_part, end="")
-                
-                console.print()
-                log_verbose(f"Réponse finale après tool call : {len(assistant_content)} caractères")
-                
-            except Exception as e:
-                console.print(f"\n[red]❌ Erreur : {e}[/red]")
-                log_verbose(f"Exception lors du re-call : {e}")
-
-        # Conserver la réponse dans le dialogue
-        if assistant_content:
-            messages.append({"role": "assistant", "content": assistant_content})
-            log_verbose(f"Réponse de l'assistant ajoutée à l'historique")
+                console.print(f"[magenta]🔍 DEBUG: === Fin tool call #{i+1} ===[/magenta]")
+            
+            # On a traité les tool calls, on reboucle pour que le modèle traite les résultats
+            console.print("[magenta]🔍 DEBUG: TOUS les tool calls traités, on va reboucler[/magenta]")
+            console.print("[dim]🔄 Retour au modèle...[/dim]")
+            # La boucle while interne va recommencer et rappeler le modèle
+        
+        # Fin de la boucle interne
+        if iteration >= max_iterations:
+            console.print(f"[red]⚠️  Limite d'itérations atteinte ({max_iterations}). Retour à l'input utilisateur.[/red]")
+        
+        console.print("[magenta]🔍 DEBUG: SORTIE de la boucle interne, retour à 'Vous>'[/magenta]")
 
 
 # -----------------------------
@@ -805,13 +751,13 @@ def main():
 
     root = Path(args.directory).resolve()
     if not root.is_dir():
-        console.print(f"[red]❌ Erreur : {root} n'est pas un répertoire valide.[/red]")
+        console.print(f"[red]⌛ Erreur : {root} n'est pas un répertoire valide.[/red]")
         sys.exit(1)
 
     files_data = collect_files(root)
 
     if not files_data:
-        console.print("[red]❌ Aucun fichier pertinent trouvé. Arrêt.[/red]")
+        console.print("[red]⌛ Aucun fichier pertinent trouvé. Arrêt.[/red]")
         sys.exit(1)
 
     # On passe en mode chat
