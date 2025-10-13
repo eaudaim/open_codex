@@ -49,6 +49,10 @@ EXEC_TIMEOUT = 30  # Timeout pour l'exécution de code (en secondes)
 MAX_RETRIES = 3  # Nombre maximum de tentatives d'exécution
 
 
+# Cache global des fichiers indexés (alimenté dans main())
+FILES_DATA_CACHE: Dict[str, str] = {}
+
+
 # -----------------------------
 # Helpers
 # -----------------------------
@@ -504,6 +508,62 @@ def read_file_tool(file_path: str) -> str:
     return read_file(full_path)
 
 
+def search_in_files_tool(pattern: str) -> str:
+    """Recherche un motif texte dans les fichiers déjà indexés."""
+    if pattern is None:
+        return "[ERROR] Invalid pattern"
+
+    query = pattern.strip()
+    if len(query) < 3:
+        return "[ERROR] Invalid pattern"
+
+    # Patterns trop génériques / interdits
+    generic_terms = {
+        "the",
+        "and",
+        "les",
+        "des",
+    }
+    if query.lower() in generic_terms:
+        return "[ERROR] Invalid pattern"
+
+    if any(ch in query for ch in {"*", "?", "[", "]"}):
+        return "[ERROR] Invalid pattern"
+
+    if not FILES_DATA_CACHE:
+        return "[ERROR] No indexed files available."
+
+    matches = []
+    for path, content in FILES_DATA_CACHE.items():
+        for lineno, line in enumerate(content.splitlines(), start=1):
+            if query in line:
+                clean_line = line.replace("\t", "    ")
+                idx = clean_line.find(query)
+                if len(clean_line) > 160:
+                    start = max(idx - 60, 0)
+                    end = min(idx + len(query) + 60, len(clean_line))
+                    excerpt = clean_line[start:end].strip()
+                else:
+                    excerpt = clean_line.strip()
+                matches.append((path, lineno, excerpt))
+                if len(matches) >= 5:
+                    break
+        if len(matches) >= 5:
+            break
+
+    if not matches:
+        return f"[NO MATCH] No occurrence found for '{query}'"
+
+    lines = ["[RESULT]"]
+    lines.append(f"{len(matches)} matches found for \"{query}\":")
+    for path, lineno, excerpt in matches:
+        if len(excerpt) > 120:
+            excerpt = excerpt[:117].rstrip() + "..."
+        lines.append(f"  • {path}:L{lineno} → \"{excerpt}\"")
+
+    return "\n".join(lines)
+
+
 def create_directory_tool(dir_path: str) -> str:
     """
     Fonction appelée par le modèle pour créer un répertoire.
@@ -820,6 +880,20 @@ TOOLS = [
         },
     },
     {
+        "name": "search_in_files",
+        "description": "Search for a specific text pattern in all indexed project files. Returns ONLY file name and line preview where the pattern appears.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "pattern": {
+                    "type": "string",
+                    "description": "Exact text to locate. Must NOT be generic."
+                }
+            },
+            "required": ["pattern"],
+        },
+    },
+    {
         "name": "create_directory",
         "description": "Create a directory (and parent directories if needed). Example: create_directory with dir_path='templates' to create templates folder. NOTE: write_file creates directories automatically, so only use this for empty directory structures.",
         "parameters": {
@@ -1051,7 +1125,7 @@ def chat_loop(files_data: Dict[str, str]):
                 
                 if function_name == "read_file":
                     file_path = arguments.get("file_path") or arguments.get("path", "")
-                    
+
                     # Auto-correction STRICTE : seulement si le fichier EXISTE
                     if not file_path:
                         candidates = extract_file_paths_from_text(assistant_content, files_data, function_name)
@@ -1079,10 +1153,18 @@ def chat_loop(files_data: Dict[str, str]):
                     file_content = read_file_tool(file_path)
                     log_verbose(f"Fichier lu : {len(file_content)} caractères")
                     messages.append({"role": "tool", "content": file_content, "name": function_name})
-                
+
+                elif function_name == "search_in_files":
+                    pattern = arguments.get("pattern") or arguments.get("query", "")
+                    if not isinstance(pattern, str):
+                        result = "[ERROR] Invalid pattern"
+                    else:
+                        result = search_in_files_tool(pattern)
+                    messages.append({"role": "tool", "content": result, "name": function_name})
+
                 elif function_name == "create_directory":
                     dir_path = arguments.get("dir_path") or arguments.get("path", "")
-                    
+
                     # Auto-correction avec SMART SKIP
                     if not dir_path:
                         candidates = extract_file_paths_from_text(assistant_content, files_data, function_name)
@@ -1312,6 +1394,10 @@ def main():
     if not files_data:
         console.print("[red]⌛ Aucun fichier pertinent trouvé. Arrêt.[/red]")
         sys.exit(1)
+
+    # Mettre à disposition des outils le cache des fichiers indexés
+    global FILES_DATA_CACHE
+    FILES_DATA_CACHE = files_data
 
     # On passe en mode chat
     chat_loop(files_data)
