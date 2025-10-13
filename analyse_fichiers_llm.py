@@ -619,6 +619,72 @@ def create_directory_tool(dir_path: str) -> str:
         return error
 
 
+def list_directory_tool(path: str) -> str:
+    """Liste les éléments immédiats d'un répertoire sans récursion."""
+    console.print("[magenta]🔍 DEBUG list_directory_tool: DÉBUT[/magenta]")
+
+    if path is None:
+        return "[ERROR] Invalid directory path."
+
+    relative_input = path.strip()
+
+    if not relative_input:
+        return "[ERROR] Invalid directory path."
+
+    if relative_input in {".", "..", "/"}:
+        return "[ERROR] Invalid directory path."
+
+    if relative_input.startswith("/"):
+        return "[ERROR] Invalid directory path."
+
+    if any(char in relative_input for char in ["*", "?", "[", "]"]):
+        return "[ERROR] Invalid directory path."
+
+    candidate = Path(relative_input)
+    if any(part in {".", ".."} for part in candidate.parts):
+        # Interdit les segments . ou .. dans le chemin
+        return "[ERROR] Invalid directory path."
+
+    root = Path.cwd()
+    try:
+        resolved = (root / candidate).resolve()
+        resolved.relative_to(root)
+    except ValueError:
+        return f"[ERROR] Path '{relative_input}' is outside the project directory."
+    except Exception as exc:
+        return f"[ERROR] Invalid path: {exc}"
+
+    if not resolved.exists() or not resolved.is_dir():
+        return f"[ERROR] Directory '{relative_input}' not found."
+
+    try:
+        children = sorted(resolved.iterdir(), key=lambda p: p.name.lower())
+    except Exception as exc:
+        return f"[ERROR] Unable to list directory: {exc}"
+
+    max_items = 50
+    displayed_children = children[:max_items]
+    remaining = len(children) - len(displayed_children)
+
+    display_name = relative_input.rstrip("/") or relative_input
+
+    lines = ["[RESULT]", f"items in '{display_name}':"]
+
+    if not displayed_children:
+        lines.append("  (empty directory)")
+    else:
+        for child in displayed_children:
+            suffix = "/" if child.is_dir() else ""
+            lines.append(f"  • {child.name}{suffix}")
+
+    if remaining > 0:
+        lines.append(f"  • ... (+{remaining} more)")
+
+    result = "\n".join(lines)
+    console.print("[magenta]🔍 DEBUG list_directory_tool: FIN[/magenta]")
+    return result
+
+
 def write_file_tool(file_path: str, content: str) -> str:
     """
     Fonction appelée par le modèle pour écrire/modifier un fichier.
@@ -902,6 +968,17 @@ TOOLS = [
                 "dir_path": {"type": "string", "description": "Relative path like 'templates' or 'static/css'"}
             },
             "required": ["dir_path"],
+        },
+    },
+    {
+        "name": "list_directory",
+        "description": "List ONLY the immediate files and folders inside a given directory, without recursion.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Relative directory path like 'templates' or 'static/css'"}
+            },
+            "required": ["path"],
         },
     },
     {
@@ -1202,10 +1279,19 @@ def chat_loop(files_data: Dict[str, str]):
                     result = create_directory_tool(dir_path)
                     log_verbose(f"Résultat de la création : {result}")
                     messages.append({"role": "tool", "content": result, "name": function_name})
-                    
+
                     # 🛑 STOP : Retour utilisateur obligatoire après confirmation
                     requires_user_return = True
-                    
+
+                elif function_name == "list_directory":
+                    dir_path = arguments.get("path", "")
+                    if not isinstance(dir_path, str):
+                        result = "[ERROR] Invalid directory path."
+                    else:
+                        console.print(f"[green]   ✓ Répertoire cible : {dir_path}[/green]")
+                        result = list_directory_tool(dir_path)
+                    messages.append({"role": "tool", "content": result, "name": function_name})
+
                 elif function_name == "write_file":
                     file_path = arguments.get("file_path") or arguments.get("path", "")
                     content = arguments.get("content", "")
