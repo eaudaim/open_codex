@@ -1008,6 +1008,56 @@ TOOLS = [
 
 
 # -----------------------------
+# Behavior Profile Injection
+# -----------------------------
+
+def build_behavior_profile() -> str:
+    """Builds the compact behavior profile injected once at session start."""
+    return """[BEHAVIOR_PROFILE: STRICT_TOOL_AGENT]
+
+Core Principles:
+- ALWAYS reason before acting.
+- Tools available: read_file, write_file, create_directory, execute_code, search_in_files, list_directory. NO OTHER TOOLS EXIST.
+- You ONLY take actions via these tools. Logical deductions come first, tool calls second.
+- NEVER guess blindly: if you can derive the answer using known context or file logic, do NOT call a tool.
+- STOP after one tool call or one question.
+- NEVER propose or invent tools, do NOT ask user to run commands.
+- Tool calls must contain ALL required parameters, clearly.
+- write_file auto-creates directories, use create_directory ONLY for empty structures.
+- After modifying a Python entry file, execute_code MUST follow immediately.
+- search_in_files is ONLY for locating a **very specific literal substring** when no direct deduction is possible.
+- list_directory is ONLY for confirming **existence** of expected files or folders, NEVER for exploration or curiosity.
+- If you misuse tools (broad scanning, lazy exploration), you must self-correct and revert to reasoning mode.
+
+You operate in STRICT_TOOL_AGENT mode. All future instructions must comply."""
+
+
+def inject_behavior_profile(messages: list):
+    """Injects the behavior profile message at session start if not already present."""
+    if not any("[BEHAVIOR_PROFILE:" in m.get("content", "") for m in messages if m["role"] == "system"):
+        profile_msg = {"role": "system", "content": build_behavior_profile()}
+        messages.insert(0, profile_msg)
+
+
+def add_runtime_anchor(user_message: str) -> str:
+    """Adds a short runtime reminder prefix to each user message."""
+    prefix = "[STRICT_TOOL_AGENT ACTIVE] — Maintain behavior profile. "
+    # Avoid double-prefix if user already includes it manually
+    if user_message.startswith(prefix):
+        return user_message
+    return prefix + user_message
+
+
+# Hook integration point: just before sending user input to model
+def preprocess_user_message(user_input: str, messages: list) -> list:
+    """Ensures behavior profile and runtime anchor are correctly injected."""
+    inject_behavior_profile(messages)
+    anchored = add_runtime_anchor(user_input.strip())
+    messages.append({"role": "user", "content": anchored})
+    return messages
+
+
+# -----------------------------
 # Chat loop
 # -----------------------------
 def chat_loop(files_data: Dict[str, str]):
@@ -1063,12 +1113,14 @@ def chat_loop(files_data: Dict[str, str]):
         # Premier message : on inclut le contexte
         if not context_sent:
             full_message = f"{initial_context}\n\n---\n\nUser question: {user_input}"
-            messages.append({"role": "user", "content": full_message})
+            messages = preprocess_user_message(full_message, messages)
             context_sent = True
             log_verbose(f"Premier message envoyé avec contexte ({len(initial_context)} caractères)")
         else:
-            messages.append({"role": "user", "content": user_input})
+            messages = preprocess_user_message(user_input, messages)
             log_verbose(f"Message utilisateur ajouté : {user_input[:100]}...")
+
+        console.print("[dim cyan]💡 Profil STRICT_TOOL_AGENT actif[/dim cyan]")
 
         # Boucle interne pour gérer les tool calls automatiquement
         max_iterations = 10  # Limite de sécurité
