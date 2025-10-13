@@ -489,7 +489,16 @@ def read_file_tool(file_path: str) -> str:
     (utilisée via le tool-calling d'Ollama).
     """
     root = Path.cwd()
-    full_path = root / file_path
+    try:
+        full_path = (root / file_path).resolve()
+    except Exception as e:
+        return f"[ERROR] Invalid path: {e}"
+
+    try:
+        full_path.relative_to(root)
+    except ValueError:
+        return f"[ERROR] Path '{file_path}' is outside the project directory."
+
     if not full_path.exists() or not full_path.is_file():
         return f"[ERROR] File '{file_path}' not found."
     return read_file(full_path)
@@ -568,9 +577,12 @@ def write_file_tool(file_path: str, content: str) -> str:
     
     if '\x00' in file_path:
         return "[ERROR] file_path contains null bytes."
-    
+
     if any(char in file_path for char in ['*', '?', '<', '>', '|']):
         return f"[ERROR] file_path '{file_path}' contains invalid characters."
+
+    if Path(file_path).name == "":
+        return f"[ERROR] file_path '{file_path}' must point to a file name."
     
     # Limite de taille (2 Mo)
     MAX_FILE_SIZE = 2 * 1024 * 1024
@@ -657,8 +669,10 @@ def execute_code_tool(file_path: str) -> str:
     # Vérifier que le chemin est sûr
     try:
         full_path = full_path.resolve()
-        if not str(full_path).startswith(str(root)):
-            return f"[ERROR] Path '{file_path}' is outside the project directory."
+        # Vérification robuste du périmètre
+        full_path.relative_to(root)
+    except ValueError:
+        return f"[ERROR] Path '{file_path}' is outside the project directory."
     except Exception as e:
         return f"[ERROR] Invalid path: {e}"
     
