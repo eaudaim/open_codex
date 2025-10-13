@@ -28,7 +28,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Set, Tuple
 
 import ollama
 from tqdm import tqdm
@@ -397,6 +397,48 @@ TOOLS = [
 ]
 
 
+def send_pending_tool_response(
+    messages: List[Dict],
+    function_name: str,
+    tool_identifier: str,
+    pending_tracker: Set[Tuple[str, str]],
+) -> None:
+    """Envoie immédiatement une réponse de tool indiquant l'attente utilisateur."""
+    key = (function_name, tool_identifier)
+    if key in pending_tracker:
+        log_verbose(
+            f"Pending tool response déjà envoyé pour {function_name} -> {tool_identifier}"
+        )
+        return
+
+    pending_message = {
+        "role": "tool",
+        "name": function_name,
+        "content": "[PENDING] Awaiting user confirmation..."
+    }
+    messages.append(pending_message)
+    pending_tracker.add(key)
+
+    console.print(
+        "[dim yellow]⏳ Réponse temporaire envoyée au modèle (en attente de confirmation utilisateur).[/dim yellow]"
+    )
+    log_verbose(f"Pending tool response envoyé pour {function_name} -> {tool_identifier}")
+
+    try:
+        ollama.chat(
+            model=MODEL_NAME,
+            messages=messages,
+            tools=TOOLS,
+            stream=False,
+            options={
+                "num_ctx": 131072,
+                "num_predict": 0,
+            },
+        )
+    except Exception as e:
+        log_verbose(f"Echec de l'envoi du pending tool response : {e}")
+
+
 # -----------------------------
 # Chat loop
 # -----------------------------
@@ -418,6 +460,7 @@ def chat_loop(files_data: Dict[str, str]):
     messages = []
     context_sent = False
     execution_count = {}  # Track executions per question
+    pending_tool_responses: Set[Tuple[str, str]] = set()
     tool_call_depth = 0  # Limite la profondeur des appels automatiques
 
     while True:
@@ -590,18 +633,26 @@ def chat_loop(files_data: Dict[str, str]):
                     
                     if not content:
                         console.print(f"[yellow]   ⚠️  AVERTISSEMENT: content est vide[/yellow]")
-                    
+
+                    send_pending_tool_response(
+                        messages,
+                        function_name,
+                        file_path,
+                        pending_tool_responses,
+                    )
+
                     console.print(f"[green]   ✓ Fichier détecté : {file_path}[/green]")
                     console.print(f"[dim]   ✏️  Écriture dans : {file_path}[/dim]")
                     result = write_file_tool(file_path, content)
                     log_verbose(f"Résultat de l'écriture : {result}")
-                    
+
                     # Ajouter le résultat de l'outil
                     messages.append({
                         "role": "tool",
                         "content": result,
                         "name": function_name
                     })
+                    pending_tool_responses.discard((function_name, file_path))
                     
                 elif function_name == "execute_code":
                     file_path = arguments.get("file_path") or arguments.get("path", "")
@@ -627,6 +678,12 @@ def chat_loop(files_data: Dict[str, str]):
                         console.print(f"[red]   ❌ Limite de tentatives atteinte ({MAX_RETRIES})[/red]")
                         log_verbose(f"Limite d'exécution atteinte pour {file_path}")
                     else:
+                        send_pending_tool_response(
+                            messages,
+                            function_name,
+                            file_path,
+                            pending_tool_responses,
+                        )
                         console.print(f"[dim]   🚀 Exécution de : {file_path} (tentative {execution_count[file_path]}/{MAX_RETRIES})[/dim]")
                         result = execute_code_tool(file_path)
                         log_verbose(f"Résultat de l'exécution : {result[:200]}...")
@@ -637,6 +694,7 @@ def chat_loop(files_data: Dict[str, str]):
                         "content": result,
                         "name": function_name
                     })
+                    pending_tool_responses.discard((function_name, file_path))
                     
                 else:
                     console.print(f"[red]   ❌ Outil inconnu : {function_name}[/red]")
