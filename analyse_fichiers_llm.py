@@ -63,6 +63,100 @@ def log_verbose(message: str):
         console.print(f"[dim magenta]🔍 DEBUG: {message}[/dim magenta]")
 
 
+def normalize_repo_path(path: str) -> str:
+    """Normalise un chemin relatif pour comparaison (style POSIX, sans ./)."""
+    if not path:
+        return ""
+
+    normalized = Path(path)
+    normalized_str = normalized.as_posix().strip()
+
+    while normalized_str.startswith("./"):
+        normalized_str = normalized_str[2:]
+
+    return normalized_str
+
+
+def extract_relevant_user_text(message_content: str) -> str:
+    """Extrait la portion pertinente d'un message utilisateur (sans ancre/runtime)."""
+    if not message_content:
+        return ""
+
+    prefix = "[STRICT_TOOL_AGENT ACTIVE] — Maintain behavior profile. "
+    if message_content.startswith(prefix):
+        message_content = message_content[len(prefix):]
+
+    if "User question:" in message_content:
+        message_content = message_content.split("User question:", 1)[1]
+
+    return message_content.strip()
+
+
+def user_requested_full_content(messages: List[dict], target_path: str) -> bool:
+    """Détermine si l'utilisateur a explicitement demandé le contenu complet du fichier."""
+    normalized_target = normalize_repo_path(target_path).lower()
+    target_name = Path(normalized_target).name.lower() if normalized_target else ""
+
+    explicit_keywords = [
+        "montre-moi le code",
+        "montre moi le code",
+        "montrez-moi le code",
+        "montrez moi le code",
+        "montre le code",
+        "montrez le code",
+        "montre le contenu complet",
+        "montrez le contenu complet",
+        "montre-moi le contenu",
+        "montre moi le contenu",
+        "voir le contenu complet",
+        "voir le code complet",
+        "montre le code complet",
+        "montrez le code complet",
+        "lis le fichier",
+        "lire le fichier",
+        "lis ce fichier",
+        "lire ce fichier",
+        "read_file",
+        "full content",
+        "full code",
+        "show me the code",
+        "show me code",
+        "load the full content",
+        "load full content",
+        "load the file",
+        "charge le fichier",
+        "charge ce fichier",
+        "charge le code",
+        "affiche le code",
+        "affiche-moi le code",
+        "affiche moi le code",
+    ]
+
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+
+        user_text = extract_relevant_user_text(message.get("content", ""))
+        if not user_text:
+            return False
+
+        user_text_lower = user_text.lower()
+
+        keyword_found = any(keyword in user_text_lower for keyword in explicit_keywords)
+
+        if keyword_found:
+            if normalized_target and normalized_target in user_text_lower:
+                return True
+
+            if target_name and target_name in user_text_lower:
+                return True
+
+        # Si aucun mot-clé dans le message utilisateur le plus récent, on considère que ce n'est pas confirmé.
+        return False
+
+    return False
+
+
 def flush_stdin():
     """Vide complètement le buffer stdin pour éviter les résidus."""
     import termios
@@ -347,6 +441,7 @@ def build_prompt(files_data: Dict[str, str]) -> str:
         else:
             parts.append("(empty file)")
         parts.append("[PREVIEW END — full content available via read_file]")
+        parts.append(f"→ Full content available via read_file(\"{entry['filename']}\") if needed.")
     return "\n\n".join(parts)
 
 
@@ -617,6 +712,9 @@ def read_file_tool(file_path: str) -> str:
         full_path = (root / file_path).resolve()
     except Exception as e:
         return f"[ERROR] Invalid path: {e}"
+
+    if Path(file_path).name == SCRIPT_NAME:
+        return "[ERROR] Access to orchestrator script is blocked."
 
     try:
         full_path.relative_to(root)
@@ -1137,6 +1235,7 @@ Core Principles:
 - Tools available: read_file, write_file, create_directory, execute_code, search_in_files, list_directory. NO OTHER TOOLS EXIST.
 - You ONLY take actions via these tools. Logical deductions come first, tool calls second.
 - NEVER guess blindly: if you can derive the answer using known context or file logic, do NOT call a tool.
+- When asked to explain or summarize a file that is already present in the initial preview, ALWAYS start with a high-level explanation based on the preview WITHOUT calling read_file automatically. If deeper inspection is necessary, state clearly: "The preview may not be enough. Do you want me to load the full content via read_file?" and wait for user confirmation.
 - STOP after one tool call or one question.
 - NEVER propose or invent tools, do NOT ask user to run commands.
 - Tool calls must contain ALL required parameters, clearly.
@@ -1185,7 +1284,8 @@ def chat_loop(files_data: Dict[str, str]):
     """
     # Ollama préfère un message initial "user" plutôt que "system"
     initial_context = build_prompt(files_data)
-    
+    indexed_files_normalized = {normalize_repo_path(path).lower() for path in files_data.keys()}
+
     console.print("[cyan]💬 Vous êtes maintenant connecté au modèle. Tapez votre question ou 'exit' pour quitter.[/cyan]")
     console.print(f"[dim]📦 Contexte chargé : {len(files_data)} fichiers en mémoire[/dim]")
     console.print(f"[dim]🛠️  Le modèle peut lire, modifier, créer des répertoires et exécuter des fichiers (avec votre confirmation)[/dim]")
@@ -1396,6 +1496,19 @@ def chat_loop(files_data: Dict[str, str]):
                         continue
                     
                     console.print(f"[green]   ✓ Fichier détecté : {file_path}[/green]")
+                    display_path = normalize_repo_path(file_path)
+                    normalized_requested = display_path.lower()
+                    file_already_indexed = normalized_requested in indexed_files_normalized
+                    user_confirmed = user_requested_full_content(messages, file_path)
+
+                    if file_already_indexed and not user_confirmed:
+                        notice = (
+                            f"[PREVIEW MODE] File is already indexed. If you need full code, ask explicitly: \"Oui, charge le fichier {display_path}.\""
+                        )
+                        console.print(f"[yellow]ℹ️  {notice}[/yellow]")
+                        messages.append({"role": "tool", "content": notice, "name": function_name})
+                        continue
+
                     file_content = read_file_tool(file_path)
                     log_verbose(f"Fichier lu : {len(file_content)} caractères")
                     messages.append({"role": "tool", "content": file_content, "name": function_name})
