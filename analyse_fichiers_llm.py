@@ -746,12 +746,9 @@ def list_directory_tool(path: str) -> str:
     if path is None:
         return "[ERROR] Invalid directory path."
 
-    relative_input = path.strip()
+    relative_input = path.strip() or "."
 
-    if not relative_input:
-        return "[ERROR] Invalid directory path."
-
-    if relative_input in {".", "..", "/"}:
+    if relative_input in {"..", "/"}:
         return "[ERROR] Invalid directory path."
 
     if relative_input.startswith("/"):
@@ -761,7 +758,7 @@ def list_directory_tool(path: str) -> str:
         return "[ERROR] Invalid directory path."
 
     candidate = Path(relative_input)
-    if any(part in {".", ".."} for part in candidate.parts):
+    if relative_input != "." and any(part in {".", ".."} for part in candidate.parts):
         # Interdit les segments . ou .. dans le chemin
         return "[ERROR] Invalid directory path."
 
