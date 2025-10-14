@@ -23,6 +23,7 @@ Fonctionnalités
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
@@ -195,6 +196,73 @@ def build_prompt(files_data: Dict[str, str]) -> str:
     Construit un prompt structuré à envoyer au modèle.
     On sépare chaque fichier par un délimiteur clair.
     """
+    def infer_file_type(filename: str) -> str:
+        mapping = {
+            ".py": "Python module",
+            ".js": "JavaScript file",
+            ".ts": "TypeScript file",
+            ".go": "Go source file",
+            ".java": "Java source file",
+            ".cpp": "C++ source file",
+            ".c": "C source file",
+            ".h": "C header file",
+            ".hpp": "C++ header file",
+            ".md": "Markdown document",
+            ".json": "JSON file",
+            ".yaml": "YAML file",
+            ".yml": "YAML file",
+            ".txt": "Text file",
+            ".rst": "reStructuredText file",
+            ".html": "HTML template",
+            ".css": "CSS stylesheet",
+        }
+        return mapping.get(Path(filename).suffix.lower(), "Text file")
+
+    file_sizes_bytes = {
+        filename: len(content.encode("utf-8")) if content else 0
+        for filename, content in files_data.items()
+    }
+
+    # HYBRID INDEX PRIORITY: scoring start
+    def score_file_priority(filename: str, preview_text: str) -> int:
+        score = 0
+        name_lower = filename.lower()
+
+        if any(keyword in name_lower for keyword in ["main", "index", "app", "server", "core"]):
+            score += 3
+
+        if Path(filename).suffix.lower() in {".py", ".js", ".ts", ".go", ".java", ".cpp"}:
+            score += 2
+
+        if "/" not in filename:
+            score += 2
+
+        file_size = file_sizes_bytes.get(filename, 0)
+        if 1024 <= file_size <= 80 * 1024:
+            score += 1
+
+        priority_patterns = [
+            r"if\s+__name__\s*==\s*['\"]__main__['\"]",
+            r"\bdef\s+main\s*\(",
+            r"\bflask\s*\(",
+            r"\bfastapi\s*\(",
+            r"\bclass\s+app\s*\(",
+        ]
+        if any(re.search(pattern, preview_text, re.IGNORECASE) for pattern in priority_patterns):
+            score += 4
+
+        dependency_patterns = [
+            r"import\s+flask",
+            r"require\s*\(",
+            r"\{\s*\"dependencies\"\s*:",
+        ]
+        if any(re.search(pattern, preview_text, re.IGNORECASE) for pattern in dependency_patterns):
+            score += 2
+
+        return score
+
+    # HYBRID INDEX PRIORITY: scoring end
+
     parts = [
         "You are a code assistant with tools to read, write, and execute files.",
         "",
@@ -222,11 +290,63 @@ def build_prompt(files_data: Dict[str, str]) -> str:
         "21. If you modify a file that is not the main execution target, do NOT attempt multiple sequential modifications. Perform ONE write_file, then STOP unless execute_code() reveals an error.",
         "22. IMPORTANT: write_file() automatically creates parent directories, so you do NOT need to call create_directory before writing a file. Use create_directory ONLY when you need to create an empty directory structure without files.",
         "",
+        "Full file contents are NOT loaded here to improve performance, but you can access them via read_file.",
+        "",
         "Current files in repository:",
     ]
+    file_entries = []
+
     for filename, content in files_data.items():
-        parts.append(f"--- {filename} ---")
-        parts.append(content)
+        size_kb = len(content.encode("utf-8")) / 1024 if content else 0.0
+        file_type = infer_file_type(filename)
+        lines = content.splitlines()
+        total_lines = len(lines)
+
+        # HYBRID INDEX MODE: preview generation start
+        if total_lines > 0:
+            ten_percent = max(1, math.ceil(total_lines * 0.1))
+            preview_line_limit = min(200, ten_percent)
+            preview_lines = lines[:preview_line_limit]
+        else:
+            preview_line_limit = 0
+            preview_lines = []
+        preview_text = "\n".join(preview_lines)
+        preview_truncated = total_lines > preview_line_limit
+        # HYBRID INDEX MODE: preview end
+
+        file_entries.append(
+            {
+                "filename": filename,
+                "size_kb": size_kb,
+                "file_type": file_type,
+                "preview_text": preview_text,
+                "preview_truncated": preview_truncated,
+                "preview_line_limit": preview_line_limit,
+                "total_lines": total_lines,
+            }
+        )
+
+    file_entries.sort(
+        key=lambda entry: (
+            -score_file_priority(entry["filename"], entry["preview_text"]),
+            entry["filename"].lower(),
+        )
+    )
+
+    for entry in file_entries:
+        parts.append(
+            f"--- {entry['filename']} ({entry['size_kb']:.1f}KB, {entry['file_type']})"
+        )
+        parts.append("[PREVIEW START]")
+        if entry["preview_text"]:
+            parts.append(entry["preview_text"])
+            if entry["preview_truncated"]:
+                parts.append(
+                    f"[Preview truncated at {entry['preview_line_limit']} of {entry['total_lines']} lines]"
+                )
+        else:
+            parts.append("(empty file)")
+        parts.append("[PREVIEW END — full content available via read_file]")
     return "\n\n".join(parts)
 
 
